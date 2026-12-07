@@ -5216,15 +5216,23 @@ Expected work:
 
 ### Enquiry endpoint rate limiting
 
-`/api/enquiry` is protected only by a honeypot field. Since C4, a quote
+Beyond its honeypot field, `/api/enquiry` needs a rate limit. Since C4, a quote
 request can carry about 4 MB of site photos that are emailed as attachments,
 so a spam burst could fill the inbox and use up the Resend quota, making real
 enquiries fail.
 
 Before launch:
 
-- add a per-IP limit on `/api/enquiry` (host firewall rule, or a KV/edge
-  counter keyed on `getClientAddress()`), returning a friendly 429 that keeps
-  the WhatsApp fallback usable;
-- consider a minimum form-completion time as a cheap extra bot check;
-- confirm the Resend plan's sending and attachment quotas.
+- [x] add a per-IP limit on `/api/enquiry` (host firewall rule, or a KV/edge
+      counter keyed on `getClientAddress()`), returning a friendly 429 that keeps
+      the WhatsApp fallback usable: `src/lib/server/rateLimit.ts` allows 5 sends
+      an hour per IP (per /64 for IPv6), counting only sends that don't fail on
+      our side;
+- [ ] Vercel firewall rate-limit rule configured (README, "Going live", Vercel
+      step 4): the in-memory count is per server instance;
+- [ ] review the 5-per-hour limit once real traffic is visible: mobile
+      networks put many customers behind one IP;
+- [x] consider a minimum form-completion time: not added. Pages are
+      prerendered, so the timestamp would come from the browser; direct POSTs
+      skip it and only a headless browser submitting at once would trip it;
+- [ ] confirm the Resend plan's sending and attachment quotas.

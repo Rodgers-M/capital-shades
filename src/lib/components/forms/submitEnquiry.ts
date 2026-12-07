@@ -1,3 +1,5 @@
+import { RATE_LIMITED_MESSAGE } from '$lib/enquiry';
+
 /** `too-large`: the host refused the request body (413); `network`: it never reached the server; `server`: the server answered with an error */
 export type SubmitErrorCause = 'too-large' | 'network' | 'server';
 
@@ -26,7 +28,9 @@ export async function submitEnquiry(body: HTMLFormElement | FormData): Promise<S
 				message: 'Your photos were too large to send.',
 				cause: 'too-large'
 			};
-		return { status: 'error', message: json.message ?? 'Something went wrong.', cause: 'server' };
+		// The host firewall's 429 has no JSON body, unlike the endpoint's own
+		const fallback = response.status === 429 ? RATE_LIMITED_MESSAGE : 'Something went wrong.';
+		return { status: 'error', message: json.message ?? fallback, cause: 'server' };
 	} catch {
 		return {
 			status: 'error',
