@@ -8,6 +8,10 @@ export interface EnquiryOption {
 	hint?: string;
 }
 
+/** Shown when /api/enquiry or the host firewall answers 429. */
+export const RATE_LIMITED_MESSAGE =
+	"We've received several requests from your connection recently.";
+
 /** Structure choice for visitors who don't know which solution fits. */
 export const NOT_SURE = 'not-sure';
 

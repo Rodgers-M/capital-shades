@@ -64,6 +64,7 @@ studio/                      Sanity Studio (separate package)
 1. Import the Git repo in Vercel. It detects SvelteKit; leave the root directory as `/`.
 2. Add the environment variables from [`.env.example`](.env.example): `SANITY_PROJECT_ID`, `RESEND_API_KEY`, `ENQUIRY_TO` and `ENQUIRY_FROM`.
 3. Add the `capitalshades.co.ke` domain, and redirect `www.capitalshades.co.ke` to it.
+4. Firewall → **Rules**: add a rate-limit rule. Use request path equals `/api/enquiry` and method `POST`, with 30 requests per 60 minutes keyed on IP (or the same rate over the longest window your plan allows), and the action **Too Many Requests**. The endpoint allows 5 sends an hour per IP with a friendly message, but each server instance keeps its own count. This rule is the hard limit across instances. Keep it well above 5: it counts every POST, including corrected forms, and its own 429 page has no phone or WhatsApp link.
 
 ### 3. Rebuild on publish
 

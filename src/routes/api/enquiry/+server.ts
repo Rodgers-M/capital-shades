@@ -1,13 +1,27 @@
 import { json, redirect } from '@sveltejs/kit';
 import { dev } from '$app/environment';
 import { env } from '$env/dynamic/private';
-import { PHOTO_LIMITS, parseEnquiry, summarise, type Enquiry } from '$lib/enquiry';
+import {
+	PHOTO_LIMITS,
+	RATE_LIMITED_MESSAGE,
+	parseEnquiry,
+	summarise,
+	type Enquiry
+} from '$lib/enquiry';
 import { loadQuoteMaterials } from '$lib/server/content/quoteMaterials';
+import { clientKey, createRateLimiter } from '$lib/server/rateLimit';
 // Static seed settings, not the CMS: sending must never depend on a content fetch
 import { settings } from '$lib/content/seed/settings';
 import { whatsappLink } from '$lib/utils';
 
 export const prerender = false;
+
+/*
+ * Sends per client IP. Kenyan mobile networks put many customers behind one
+ * address, so this stays loose enough for a few real enquiries an hour while
+ * stopping a burst from filling the inbox and the Resend quota.
+ */
+const sendLimit = createRateLimiter({ limit: 5, windowMs: 60 * 60 * 1000 });
 
 /*
  * Receives the contact form and the quote request. JS clients ask for JSON;
@@ -22,8 +36,14 @@ export const prerender = false;
  * type or over the limits are left off rather than failing the enquiry, and
  * the email says so.
  */
-export async function POST({ request }) {
+export async function POST({ request, getClientAddress }) {
 	const wantsJson = request.headers.get('accept')?.includes('application/json');
+	const client = clientAddress(getClientAddress);
+
+	// Checked before reading the body, which can hold several MB of photos
+	const earlyRetry = client ? sendLimit.retryAfter(client) : 0;
+	if (earlyRetry) return tooManyRequests(earlyRetry, wantsJson);
+
 	const form = await request.formData();
 
 	// Honeypot: real visitors never see this field
@@ -38,29 +58,68 @@ export async function POST({ request }) {
 		if (wantsJson) return json({ ok: false, errors: parsed.errors }, { status: 400 });
 		if (form.get('kind') !== 'quote') redirect(303, '/contact');
 		// Without JS a redirect would lose the visitor's answers; Back keeps them
-		const message = [
+		return plainText(400, [
 			"We couldn't send your quote request yet:",
 			...Object.values(parsed.errors).map((error) => `- ${error}`),
 			'',
 			"Use your browser's Back button to correct this. Your answers should still be there.",
 			`Or call ${settings.primaryPhone.display}, or WhatsApp ${whatsappLink(settings.whatsapp.number)}`
-		].join('\n');
-		return new Response(message, {
-			status: 400,
-			headers: { 'content-type': 'text/plain; charset=utf-8' }
-		});
+		]);
 	}
 
+	// Only send attempts count, so correcting a rejected form costs nothing.
+	// Checked again because requests sent together all passed the early check.
+	const retryAfter = client ? sendLimit.take(client) : 0;
+	if (retryAfter) return tooManyRequests(retryAfter, wantsJson);
 	const photos = parsed.enquiry.kind === 'quote' ? await acceptPhotos(form.getAll('photos')) : null;
 	const sent = await deliver(parsed.enquiry, photos);
 	if (!sent) {
+		// Our failure, not the visitor's: they should be able to retry
+		if (client) sendLimit.release(client);
 		const message = "Sorry, we couldn't send your request right now. Please call or WhatsApp us.";
-		return wantsJson
-			? json({ ok: false, message }, { status: 503 })
-			: new Response(message, { status: 503, headers: { 'content-type': 'text/plain' } });
+		return wantsJson ? json({ ok: false, message }, { status: 503 }) : plainText(503, [message]);
 	}
 
 	return wantsJson ? json({ ok: true }) : redirect(303, '/thank-you');
+}
+
+/** The reply to a form posted without JS, which has no page to show errors on. */
+function plainText(
+	status: number,
+	lines: string[],
+	headers: Record<string, string> = {}
+): Response {
+	return new Response(lines.join('\n'), {
+		status,
+		headers: { ...headers, 'content-type': 'text/plain; charset=utf-8' }
+	});
+}
+
+function tooManyRequests(retryAfter: number, wantsJson: boolean | undefined): Response {
+	const message = `${RATE_LIMITED_MESSAGE} Please call ${settings.primaryPhone.display} or WhatsApp us, or try again later.`;
+	const headers = { 'retry-after': String(retryAfter) };
+	if (wantsJson) return json({ ok: false, message }, { status: 429, headers });
+	// No JS: the WhatsApp link can't carry answers that were never read
+	return plainText(
+		429,
+		[
+			message,
+			`WhatsApp: ${whatsappLink(settings.whatsapp.number)}`,
+			"Use your browser's Back button to copy your answers."
+		],
+		headers
+	);
+}
+
+/** Null when the host can't tell; the enquiry is then let through rather than lost. */
+function clientAddress(getClientAddress: () => string): string | null {
+	try {
+		const address = getClientAddress();
+		return address ? clientKey(address) : null;
+	} catch (error) {
+		console.warn('[enquiry] No client address; rate limit skipped', error);
+		return null;
+	}
 }
 
 interface Photo {
